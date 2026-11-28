@@ -19,7 +19,8 @@ use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontIndirectW,
     DeleteDC, DeleteObject, DrawTextW, EndPaint, FillRect, GetSysColor, GetSysColorBrush,
     GetTextExtentPoint32W, InvalidateRect, SelectObject, SetBkMode, SetTextColor,
-    UpdateWindow, COLOR_BTNFACE, COLOR_BTNTEXT, DT_END_ELLIPSIS,
+    UpdateWindow, COLOR_BTNFACE, COLOR_BTNTEXT, COLOR_HIGHLIGHT, COLOR_HIGHLIGHTTEXT,
+    COLOR_WINDOW, COLOR_WINDOWTEXT, DT_CENTER, DT_END_ELLIPSIS,
     DT_LEFT,
     DT_NOPREFIX, DT_SINGLELINE, DT_VCENTER, FW_NORMAL, LOGFONTW, RDW_ALLCHILDREN, RDW_ERASE,
     RDW_INVALIDATE, RDW_UPDATENOW, RedrawWindow, SRCCOPY, TRANSPARENT,
@@ -35,19 +36,20 @@ use windows_sys::Win32::UI::Controls::{
     NMLVDISPINFOW, NMLVKEYDOWN, NMLISTVIEW, PBM_SETPOS, PBM_SETRANGE32, PBS_SMOOTH,
     PROGRESS_CLASSW, SB_SETPARTS, SB_SETTEXT, SBARS_SIZEGRIP, STATUSCLASSNAMEW, WC_LISTVIEWW,
     CCS_BOTTOM, EM_SETCUEBANNER, ICC_BAR_CLASSES, ICC_LISTVIEW_CLASSES, ICC_PROGRESS_CLASS,
-    ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, SetWindowTheme,
+    ICC_STANDARD_CLASSES, INITCOMMONCONTROLSEX, SetWindowTheme, WM_MOUSELEAVE,
 };
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyState, SetFocus, VK_CONTROL, VK_ESCAPE, VK_RETURN,
+    GetKeyState, SetFocus, TrackMouseEvent, TRACKMOUSEEVENT, TME_LEAVE, VK_CONTROL, VK_ESCAPE,
+    VK_RETURN,
 };
 use windows_sys::Win32::UI::Shell::{DefSubclassProc, RemoveWindowSubclass, SetWindowSubclass};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     AdjustWindowRectEx, AppendMenuW, BringWindowToTop, CreatePopupMenu, CreateWindowExW, DefWindowProcW,
     DestroyMenu, DestroyWindow, DispatchMessageW, GetClientRect, GetCursorPos, GetMessageW,
-    GetParent, GetSystemMetrics, GetWindowTextLengthW, GetWindowTextW,
+    GetParent, GetSystemMetrics, GetWindowRect, GetWindowTextLengthW, GetWindowTextW,
     KillTimer, LoadCursorW, LoadImageW, MessageBoxW, MoveWindow, PostMessageW, PostQuitMessage,
     RegisterClassW, SendMessageW, SetForegroundWindow, SetMenuDefaultItem, SetTimer,
     SetWindowPos, SetWindowTextW, ShowWindow, SystemParametersInfoW, TrackPopupMenu,
@@ -56,14 +58,16 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     LR_DEFAULTCOLOR, MB_ICONWARNING, MB_OKCANCEL, MF_SEPARATOR, MF_STRING, MINMAXINFO, MSG,
     SM_CXICON, SM_CXSMICON, SM_CYICON, SM_CYSMICON, SPI_GETNONCLIENTMETRICS, SPI_GETWORKAREA,
     SW_HIDE, SW_SHOW, SW_SHOWNA, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER,
-    TPM_RETURNCMD, TPM_RIGHTBUTTON,
-    WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_NCDESTROY,
+    TPM_RETURNCMD, TPM_RIGHTBUTTON, MA_NOACTIVATE,
+    WM_ACTIVATE, WM_APP, WM_CHAR, WM_CLOSE, WM_COMMAND, WM_CREATE, WM_DESTROY,
+    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDBLCLK, WM_LBUTTONDOWN,
+    WM_MOUSEACTIVATE, WM_MOUSEMOVE, WM_NCDESTROY,
     WM_NOTIFY, WM_NULL, WM_PAINT, WM_PRINTCLIENT, WM_SETFOCUS, WM_SETFONT, WM_SETICON,
     WM_SIZE,
     WM_SYSKEYDOWN,
-    WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE,
-    WS_OVERLAPPEDWINDOW, WS_TABSTOP, WS_VISIBLE, HWND_TOPMOST,
+    WM_TIMER, WNDCLASSW, WS_BORDER, WS_CHILD, WS_CLIPCHILDREN, WS_EX_CLIENTEDGE,
+    WS_EX_NOACTIVATE, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_TABSTOP, WS_VISIBLE, HWND_TOPMOST,
 };
 
 use crate::index::VolumeIndex;
@@ -83,6 +87,8 @@ const ID_CLEAR: usize = 1004;
 const ID_LIST: usize = 1005;
 const ID_PROGRESS: usize = 1006;
 const ID_STATUS: usize = 1007;
+const ID_HISTORY: usize = 1008;
+const HISTORY_LIMIT: usize = 10;
 
 const IDM_COPY_FILE: u32 = 2001;
 const IDM_COPY_NAME: u32 = 2002;
@@ -96,6 +102,7 @@ const WM_SEARCH_NOW: u32 = WM_APP + 1;
 const WM_PICK_DIR: u32 = WM_APP + 2;
 const WM_CLEAR_ALL: u32 = WM_APP + 3;
 const CLASS_NAME: &str = "FastFindMainWindow";
+const POPUP_CLASS_NAME: &str = "FastFindHistoryPopup";
 
 #[derive(Default)]
 pub struct Options {
@@ -146,6 +153,7 @@ struct App {
     hwnd: HWND,
     dpi: u32,
     font: *mut core::ffi::c_void,
+    font_arrow: *mut core::ffi::c_void,
 
     h_pattern: HWND,
     h_dir: HWND,
@@ -154,9 +162,12 @@ struct App {
     h_list: HWND,
     h_progress: HWND,
     h_status: HWND,
+    h_history: HWND,
+    h_popup: HWND,
 
     pattern: String,
     dir: String,
+    history: Vec<String>,
     gen: u64,
     req_tx: Sender<Request>,
     res_rx: Receiver<Response>,
@@ -191,6 +202,7 @@ thread_local! {
     static READY: Cell<bool> = const { Cell::new(false) };
     static SUPPRESS_CHANGE: Cell<bool> = const { Cell::new(false) };
     static OPTS: RefCell<Option<Options>> = const { RefCell::new(None) };
+    static POPUP_HOVER: Cell<Option<usize>> = const { Cell::new(None) };
 }
 
 // ---------------------------------------------------------------- entry point
@@ -249,6 +261,23 @@ pub fn run(opts: Options) -> i32 {
         if RegisterClassW(&wc) == 0 {
             flog!("RegisterClassW 失败");
             return 1;
+        }
+
+        let popup_class = wide(POPUP_CLASS_NAME);
+        let popup_wc = WNDCLASSW {
+            style: 0,
+            lpfnWndProc: Some(popup_proc),
+            cbClsExtra: 0,
+            cbWndExtra: 0,
+            hInstance: inst,
+            hIcon: std::ptr::null_mut(),
+            hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
+            hbrBackground: std::ptr::null_mut(),
+            lpszMenuName: std::ptr::null(),
+            lpszClassName: popup_class.as_ptr(),
+        };
+        if RegisterClassW(&popup_wc) == 0 {
+            flog!("RegisterClassW (history popup) 失败");
         }
 
         let mut frame = RECT {
@@ -319,7 +348,14 @@ unsafe extern "system" fn wndproc(
     }
     match msg {
         WM_SIZE => {
+            hide_history_popup();
             layout(hwnd);
+            0
+        }
+        WM_ACTIVATE => {
+            if (wparam & 0xffff) as u32 == 0 {
+                hide_history_popup();
+            }
             0
         }
         WM_PAINT => paint(hwnd),
@@ -328,6 +364,10 @@ unsafe extern "system" fn wndproc(
             0
         }
         WM_ERASEBKGND => 1,
+        WM_LBUTTONDOWN => {
+            hide_history_popup();
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
         WM_TIMER => {
             on_timer(hwnd, wparam);
             0
@@ -376,6 +416,7 @@ unsafe extern "system" fn wndproc(
             0
         }
         WM_DESTROY => {
+            hide_history_popup();
             for id in [TIMER_DEBOUNCE, TIMER_POLL, TIMER_STARTUP] {
                 KillTimer(hwnd, id);
             }
@@ -471,6 +512,7 @@ unsafe fn on_command(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
     let _ = lparam;
     match id {
         ID_PATTERN | ID_DIR if code == EN_CHANGE => edit_changed(hwnd),
+        ID_HISTORY if code == BN_CLICKED => toggle_history_popup(hwnd),
         ID_REINDEX if code == BN_CLICKED => reindex(hwnd),
         ID_CLEAR if code == BN_CLICKED => clear_all(hwnd),
         _ => {}
@@ -552,15 +594,24 @@ unsafe fn on_dpi_changed(hwnd: HWND, wparam: WPARAM, lparam: LPARAM) {
         SWP_NOZORDER | SWP_NOACTIVATE,
     );
 
-    let (old, new) = with_app_mut(|a| {
+    let (old, new, old_arrow) = with_app_mut(|a| {
         a.dpi = dpi.max(48);
         let old = a.font;
         a.font = make_font(a.dpi);
-        (old, a.font)
+        let old_arrow = a.font_arrow;
+        a.font_arrow = make_arrow_font(a.dpi);
+        (old, a.font, old_arrow)
     })
-    .unwrap_or((std::ptr::null_mut(), std::ptr::null_mut()));
+    .unwrap_or((
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+        std::ptr::null_mut(),
+    ));
     if !old.is_null() {
         DeleteObject(old);
+    }
+    if !old_arrow.is_null() {
+        DeleteObject(old_arrow);
     }
     apply_font(new);
     layout(hwnd);
@@ -599,6 +650,7 @@ unsafe fn edit_changed(hwnd: HWND) {
     if SUPPRESS_CHANGE.with(|s| s.get()) {
         return;
     }
+    hide_history_popup();
     let pat = get_text(with_app(|a| a.h_pattern).unwrap_or(std::ptr::null_mut()));
     let dir = get_text(with_app(|a| a.h_dir).unwrap_or(std::ptr::null_mut()));
     let empty = pat.trim().is_empty();
@@ -647,6 +699,7 @@ unsafe fn pick_dir(hwnd: HWND) {
 }
 
 unsafe fn clear_all(hwnd: HWND) {
+    hide_history_popup();
     if let Some(h) = with_app(|a| a.h_pattern) {
         set_edit_text(h, "");
     }
@@ -669,6 +722,7 @@ unsafe fn clear_all(hwnd: HWND) {
 }
 
 unsafe fn reindex(hwnd: HWND) {
+    hide_history_popup();
     let tx = with_app_mut(|a| {
         a.reset_results();
         a.vol_states.clear();
@@ -754,6 +808,7 @@ impl App {
             hwnd,
             dpi,
             font: make_font(dpi),
+            font_arrow: make_arrow_font(dpi),
             h_pattern: std::ptr::null_mut(),
             h_dir: std::ptr::null_mut(),
             h_reindex: std::ptr::null_mut(),
@@ -761,8 +816,11 @@ impl App {
             h_list: std::ptr::null_mut(),
             h_progress: std::ptr::null_mut(),
             h_status: std::ptr::null_mut(),
+            h_history: std::ptr::null_mut(),
+            h_popup: std::ptr::null_mut(),
             pattern: String::new(),
             dir: String::new(),
+            history: load_history(),
             gen: 0,
             req_tx,
             res_rx,
@@ -847,6 +905,13 @@ impl App {
             WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
             0,
             ID_CLEAR,
+        );
+        self.h_history = child(
+            button.as_ptr(),
+            "▼",
+            WS_CHILD | WS_VISIBLE | WS_TABSTOP | BS_PUSHBUTTON as u32,
+            0,
+            ID_HISTORY,
         );
         self.h_list = child(
             WC_LISTVIEWW,
@@ -940,20 +1005,24 @@ impl App {
 
     fn apply_font(&self) {
         let font = self.font;
-        if font.is_null() {
-            return;
-        }
-        for h in [
-            self.h_pattern,
-            self.h_dir,
-            self.h_reindex,
-            self.h_clear,
-            self.h_list,
-            self.h_status,
-        ] {
-            if !h.is_null() {
-                unsafe { SendMessageW(h, WM_SETFONT, font as usize, 1) };
+        if !font.is_null() {
+            for h in [
+                self.h_pattern,
+                self.h_dir,
+                self.h_reindex,
+                self.h_clear,
+                self.h_history,
+                self.h_list,
+                self.h_status,
+            ] {
+                if !h.is_null() {
+                    unsafe { SendMessageW(h, WM_SETFONT, font as usize, 1) };
+                }
             }
+        }
+        let arrow = self.font_arrow;
+        if !arrow.is_null() && !self.h_history.is_null() {
+            unsafe { SendMessageW(self.h_history, WM_SETFONT, arrow as usize, 1) };
         }
     }
 
@@ -1289,7 +1358,7 @@ fn metrics(dpi: u32, nvol: usize, client_h: i32) -> Metrics {
 
 unsafe fn layout(hwnd: HWND) {
     let (dpi, nvol) = with_app(|a| (a.dpi, a.vol_states.len())).unwrap_or((96, 0));
-    let Some((h_pat, h_dir, h_re, h_cl, h_list, h_status)) = with_app(|a| {
+    let Some((h_pat, h_dir, h_re, h_cl, h_list, h_status, h_hist)) = with_app(|a| {
         (
             a.h_pattern,
             a.h_dir,
@@ -1297,6 +1366,7 @@ unsafe fn layout(hwnd: HWND) {
             a.h_clear,
             a.h_list,
             a.h_status,
+            a.h_history,
         )
     }) else {
         return;
@@ -1309,7 +1379,10 @@ unsafe fn layout(hwnd: HWND) {
 
     let edit_x = m.pad + m.label_w;
     let edit_w = (width - 2 * m.pad - m.label_w).max(scale(dpi, 120));
-    MoveWindow(h_pat, edit_x, m.y1, edit_w, m.row_h, 1);
+    let arrow_w = scale(dpi, 26);
+    let pat_w = (edit_w - arrow_w - scale(dpi, 4)).max(scale(dpi, 80));
+    MoveWindow(h_pat, edit_x, m.y1, pat_w, m.row_h, 1);
+    MoveWindow(h_hist, edit_x + edit_w - arrow_w, m.y1, arrow_w, m.row_h, 1);
     MoveWindow(h_dir, edit_x, m.y2, edit_w, m.row_h, 1);
     MoveWindow(h_re, m.pad, m.btn_y, scale(dpi, 100), m.btn_h, 1);
     MoveWindow(h_cl, m.pad + scale(dpi, 108), m.btn_y, scale(dpi, 70), m.btn_h, 1);
@@ -1813,6 +1886,24 @@ unsafe fn make_font(dpi: u32) -> *mut core::ffi::c_void {
     CreateFontIndirectW(&lf)
 }
 
+/// A larger variant of the UI font used for the history dropdown arrow so the
+/// triangle is easy to see.
+unsafe fn make_arrow_font(dpi: u32) -> *mut core::ffi::c_void {
+    let mut ncm: windows_sys::Win32::UI::WindowsAndMessaging::NONCLIENTMETRICSW =
+        std::mem::zeroed();
+    ncm.cbSize = std::mem::size_of_val(&ncm) as u32;
+    SystemParametersInfoW(
+        SPI_GETNONCLIENTMETRICS,
+        ncm.cbSize,
+        &mut ncm as *mut _ as *mut core::ffi::c_void,
+        0,
+    );
+    let mut lf: LOGFONTW = ncm.lfMessageFont;
+    lf.lfHeight = -((9 * dpi as i32 + 36) / 72);
+    lf.lfWeight = FW_NORMAL as i32;
+    CreateFontIndirectW(&lf)
+}
+
 unsafe fn apply_font(font: *mut core::ffi::c_void) {
     if font.is_null() {
         return;
@@ -1823,6 +1914,7 @@ unsafe fn apply_font(font: *mut core::ffi::c_void) {
             a.h_dir,
             a.h_reindex,
             a.h_clear,
+            a.h_history,
             a.h_list,
             a.h_status,
         ]
@@ -1831,6 +1923,11 @@ unsafe fn apply_font(font: *mut core::ffi::c_void) {
             if !h.is_null() {
                 SendMessageW(h, WM_SETFONT, font as usize, 1);
             }
+        }
+    }
+    if let Some((arrow, h_history)) = with_app(|a| (a.font_arrow, a.h_history)) {
+        if !arrow.is_null() && !h_history.is_null() {
+            SendMessageW(h_history, WM_SETFONT, arrow as usize, 1);
         }
     }
 }
@@ -1864,10 +1961,15 @@ unsafe extern "system" fn edit_subclass(
 ) -> LRESULT {
     match msg {
         WM_KEYDOWN if wparam == VK_RETURN as usize => {
+            if is_dir == 0 {
+                record_history(&get_text(hwnd));
+            }
+            hide_history_popup();
             PostMessageW(GetParent(hwnd), WM_SEARCH_NOW, 0, 0);
             return 0;
         }
         WM_KEYDOWN if wparam == VK_ESCAPE as usize => {
+            hide_history_popup();
             PostMessageW(GetParent(hwnd), WM_CLEAR_ALL, 0, 0);
             return 0;
         }
@@ -1883,6 +1985,292 @@ unsafe extern "system" fn edit_subclass(
         _ => {}
     }
     DefSubclassProc(hwnd, msg, wparam, lparam)
+}
+
+// ------------------------------------------------------------- search history
+
+fn history_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|base| base.join("FastFind").join("history.cfg"))
+}
+
+fn load_history() -> Vec<String> {
+    let Some(path) = history_path() else {
+        return Vec::new();
+    };
+    let Ok(text) = fs::read_to_string(path) else {
+        return Vec::new();
+    };
+    let mut history: Vec<String> = text
+        .lines()
+        .map(str::to_owned)
+        .filter(|s| !s.trim().is_empty())
+        .collect();
+    history.truncate(HISTORY_LIMIT);
+    history
+}
+
+fn save_history(history: &[String]) {
+    let Some(path) = history_path() else {
+        return;
+    };
+    if let Some(parent) = path.parent() {
+        if let Err(e) = fs::create_dir_all(parent) {
+            flog!("创建历史目录失败: {e:#}");
+            return;
+        }
+    }
+    let text = history.join("\n");
+    if let Err(e) = fs::write(path, text) {
+        flog!("保存历史失败: {e:#}");
+    }
+}
+
+/// Records `text` as the most recent entry, deduplicating and capping at 10.
+fn record_history(text: &str) {
+    let t = text.trim();
+    if t.is_empty() {
+        return;
+    }
+    with_app_mut(|a| {
+        a.history.retain(|h| h != t);
+        a.history.insert(0, t.to_owned());
+        a.history.truncate(HISTORY_LIMIT);
+        save_history(&a.history);
+    });
+}
+
+unsafe fn toggle_history_popup(hwnd: HWND) {
+    if with_app(|a| !a.h_popup.is_null()).unwrap_or(false) {
+        hide_history_popup();
+    } else {
+        show_history_popup(hwnd);
+    }
+}
+
+unsafe fn hide_history_popup() {
+    let popup = with_app_mut(|a| std::mem::replace(&mut a.h_popup, std::ptr::null_mut()))
+        .unwrap_or(std::ptr::null_mut());
+    if !popup.is_null() {
+        DestroyWindow(popup);
+    }
+    POPUP_HOVER.with(|c| c.set(None));
+}
+
+unsafe fn show_history_popup(hwnd: HWND) {
+    hide_history_popup();
+    let Some((h_pat, dpi, history)) = with_app(|a| (a.h_pattern, a.dpi, a.history.clone()))
+    else {
+        return;
+    };
+    if history.is_empty() || h_pat.is_null() {
+        return;
+    }
+
+    let mut er = RECT::default();
+    GetWindowRect(h_pat, &mut er);
+    let w = (er.right - er.left).max(scale(dpi, 120));
+    let row_h = scale(dpi, 26);
+    let height = row_h * history.len() as i32 + scale(dpi, 2);
+
+    let inst = GetModuleHandleW(std::ptr::null());
+    let class = wide(POPUP_CLASS_NAME);
+    let popup = CreateWindowExW(
+        WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE | WS_EX_TOPMOST,
+        class.as_ptr(),
+        std::ptr::null(),
+        WS_POPUP | WS_BORDER,
+        er.left,
+        er.bottom,
+        w,
+        height,
+        hwnd,
+        std::ptr::null_mut(),
+        inst,
+        std::ptr::null(),
+    );
+    if popup.is_null() {
+        return;
+    }
+    with_app_mut(|a| a.h_popup = popup);
+    ShowWindow(popup, SW_SHOWNA);
+    SetWindowPos(
+        popup,
+        HWND_TOPMOST,
+        0,
+        0,
+        0,
+        0,
+        SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+    );
+    // Keep keyboard focus in the search box while the popup is open.
+    SetFocus(h_pat);
+}
+
+unsafe extern "system" fn popup_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    match msg {
+        WM_PAINT => {
+            popup_paint(hwnd);
+            0
+        }
+        WM_ERASEBKGND => 1,
+        WM_MOUSEACTIVATE => MA_NOACTIVATE as LRESULT,
+        WM_MOUSEMOVE => {
+            let n = with_app(|a| a.history.len()).unwrap_or(0);
+            let mut rc = RECT::default();
+            GetClientRect(hwnd, &mut rc);
+            let row_h = if n > 0 { rc.bottom / n as i32 } else { 0 };
+            let y = ((lparam >> 16) & 0xffff) as i32;
+            let idx = if row_h > 0 { (y / row_h) as usize } else { usize::MAX };
+            let new = (idx < n).then_some(idx);
+            if POPUP_HOVER.with(|c| c.get()) != new {
+                POPUP_HOVER.with(|c| c.set(new));
+                InvalidateRect(hwnd, std::ptr::null(), 0);
+            }
+            let mut tme = TRACKMOUSEEVENT {
+                cbSize: std::mem::size_of::<TRACKMOUSEEVENT>() as u32,
+                dwFlags: TME_LEAVE,
+                hwndTrack: hwnd,
+                dwHoverTime: 0,
+            };
+            TrackMouseEvent(&mut tme);
+            0
+        }
+        WM_MOUSELEAVE => {
+            POPUP_HOVER.with(|c| c.set(None));
+            InvalidateRect(hwnd, std::ptr::null(), 0);
+            0
+        }
+        WM_LBUTTONDOWN => {
+            popup_click(hwnd, lparam);
+            0
+        }
+        WM_NCDESTROY => {
+            with_app_mut(|a| a.h_popup = std::ptr::null_mut());
+            0
+        }
+        _ => DefWindowProcW(hwnd, msg, wparam, lparam),
+    }
+}
+
+unsafe fn popup_paint(hwnd: HWND) {
+    let (history, dpi, font) = with_app(|a| (a.history.clone(), a.dpi, a.font)).unwrap_or_default();
+    let n = history.len();
+    if n == 0 {
+        return;
+    }
+    let mut ps = windows_sys::Win32::Graphics::Gdi::PAINTSTRUCT::default();
+    let hdc = BeginPaint(hwnd, &mut ps);
+    let mut rc = RECT::default();
+    GetClientRect(hwnd, &mut rc);
+    let row_h = (rc.bottom / n as i32).max(1);
+    if !font.is_null() {
+        SelectObject(hdc, font);
+    }
+    SetBkMode(hdc, TRANSPARENT as i32);
+    let hover = POPUP_HOVER.with(|c| c.get());
+    let xpad = scale(dpi, 10);
+    let xw = scale(dpi, 30);
+    for (i, item) in history.iter().enumerate() {
+        let top = i as i32 * row_h;
+        let row = RECT {
+            left: 0,
+            top,
+            right: rc.right,
+            bottom: top + row_h,
+        };
+        if hover == Some(i) {
+            FillRect(hdc, &row, GetSysColorBrush(COLOR_HIGHLIGHT));
+            SetTextColor(hdc, GetSysColor(COLOR_HIGHLIGHTTEXT));
+        } else {
+            FillRect(hdc, &row, GetSysColorBrush(COLOR_WINDOW));
+            SetTextColor(hdc, GetSysColor(COLOR_WINDOWTEXT));
+        }
+        draw_text(
+            hdc,
+            item,
+            xpad,
+            top,
+            (rc.right - xw - xpad).max(0),
+            row_h,
+            DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX | DT_END_ELLIPSIS,
+        );
+        draw_text(
+            hdc,
+            "×",
+            rc.right - xw,
+            top,
+            xw,
+            row_h,
+            DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX,
+        );
+    }
+    EndPaint(hwnd, &ps);
+}
+
+unsafe fn popup_click(hwnd: HWND, lparam: LPARAM) {
+    let x = (lparam & 0xffff) as i32;
+    let y = ((lparam >> 16) & 0xffff) as i32;
+    let Some((history, dpi)) = with_app(|a| (a.history.clone(), a.dpi)) else {
+        return;
+    };
+    let n = history.len();
+    if n == 0 {
+        return;
+    }
+    let mut rc = RECT::default();
+    GetClientRect(hwnd, &mut rc);
+    let row_h = rc.bottom / n as i32;
+    if row_h <= 0 {
+        return;
+    }
+    let idx = (y / row_h) as usize;
+    if idx >= n {
+        return;
+    }
+    let xw = scale(dpi, 30);
+    if x >= rc.right - xw {
+        remove_history(idx);
+    } else {
+        select_history_item(&history[idx]);
+    }
+}
+
+unsafe fn remove_history(idx: usize) {
+    let (now_empty, hwnd) = with_app_mut(|a| {
+        if idx < a.history.len() {
+            a.history.remove(idx);
+            save_history(&a.history);
+        }
+        (a.history.is_empty(), a.hwnd)
+    })
+    .unwrap_or((true, std::ptr::null_mut()));
+    if now_empty {
+        hide_history_popup();
+    } else {
+        hide_history_popup();
+        show_history_popup(hwnd);
+    }
+}
+
+unsafe fn select_history_item(item: &str) {
+    let (h_pat, hwnd) = with_app(|a| (a.h_pattern, a.hwnd))
+        .unwrap_or((std::ptr::null_mut(), std::ptr::null_mut()));
+    set_edit_text(h_pat, item);
+    with_app_mut(|a| a.pattern = item.to_owned());
+    hide_history_popup();
+    if !hwnd.is_null() {
+        search_now(hwnd);
+    }
+    if !h_pat.is_null() {
+        SetFocus(h_pat);
+    }
 }
 
 // ---------------------------------------------------------------- app helpers
