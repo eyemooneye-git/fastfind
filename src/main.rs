@@ -1,10 +1,9 @@
-// Release builds are GUI only; debug builds keep a console for logs.
+// Release builds are GUI only.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod elevate;
 mod i18n;
 mod index;
-mod log;
 mod mft;
 mod png;
 mod search;
@@ -17,8 +16,6 @@ mod winutil;
 use std::path::PathBuf;
 
 fn main() {
-    log::init();
-
     let args: Vec<String> = std::env::args().collect();
     if args.iter().any(|a| a == "--selftest") {
         std::process::exit(selftest::run());

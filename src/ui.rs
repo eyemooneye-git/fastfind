@@ -78,7 +78,7 @@ use crate::winutil::{
     clipboard_files, clipboard_text, format_count, format_filetime, format_size, open_folder,
     pick_folder, wide,
 };
-use crate::{elevate, flog, i18n};
+use crate::{elevate, i18n};
 
 const ID_PATTERN: usize = 1001;
 const ID_DIR: usize = 1002;
@@ -227,9 +227,7 @@ pub fn run(opts: Options) -> i32 {
                 MB_ICONWARNING | MB_OKCANCEL,
             );
             if answer == IDOK {
-                if let Err(e) = elevate::relaunch_elevated() {
-                    flog!("提权失败: {e:#}");
-                }
+                let _ = elevate::relaunch_elevated();
             }
             return 0;
         }
@@ -259,7 +257,6 @@ pub fn run(opts: Options) -> i32 {
             lpszClassName: class.as_ptr(),
         };
         if RegisterClassW(&wc) == 0 {
-            flog!("RegisterClassW 失败");
             return 1;
         }
 
@@ -276,9 +273,7 @@ pub fn run(opts: Options) -> i32 {
             lpszMenuName: std::ptr::null(),
             lpszClassName: popup_class.as_ptr(),
         };
-        if RegisterClassW(&popup_wc) == 0 {
-            flog!("RegisterClassW (history popup) 失败");
-        }
+        let _ = RegisterClassW(&popup_wc);
 
         let mut frame = RECT {
             left: 0,
@@ -316,7 +311,6 @@ pub fn run(opts: Options) -> i32 {
             std::ptr::null(),
         );
         if hwnd.is_null() {
-            flog!("CreateWindowExW 失败");
             return 1;
         }
 
@@ -758,7 +752,6 @@ unsafe fn startup_tick(hwnd: HWND) {
     if let Some(text) = copy_test {
         if elapsed >= Duration::from_millis(400) {
             let _ = clipboard_text(&text);
-            flog!("copy-test: wrote {} chars", text.chars().count());
             std::process::exit(0);
         }
         return;
@@ -788,9 +781,7 @@ fn spawn_capture(hwnd: HWND, path: std::path::PathBuf, client_only: bool) {
             bring_to_front(hwnd);
         }
         std::thread::sleep(Duration::from_millis(1200));
-        if let Err(e) = crate::winutil::capture_window(hwnd, &path, client_only) {
-            flog!("截图失败: {e:#}");
-        }
+        let _ = crate::winutil::capture_window(hwnd, &path, client_only);
         std::process::exit(0);
     });
 }
@@ -1184,7 +1175,6 @@ impl App {
                     update.status = true;
                 }
                 IndexEvent::Failed { drive, msg } => {
-                    flog!("volume {} index failed: {}", drive, msg);
                     if let Some(v) = self.vol_states.iter_mut().find(|v| v.drive == drive) {
                         v.status = VolStatus::Failed;
                         v.err = Some(msg);
@@ -1269,7 +1259,7 @@ fn scale(dpi: u32, value: i32) -> i32 {
 fn column_config_path() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA")
         .map(PathBuf::from)
-        .map(|base| base.join("FastFind").join("columns.cfg"))
+        .map(|base| base.join("FastFind").join("settings.ini"))
 }
 
 fn load_column_widths() -> Option<[i32; 4]> {
@@ -1313,15 +1303,12 @@ unsafe fn save_column_widths(hwnd: HWND) {
         return;
     };
     if let Some(parent) = path.parent() {
-        if let Err(error) = fs::create_dir_all(parent) {
-            flog!("创建列宽配置目录失败: {error:#}");
+        if fs::create_dir_all(parent).is_err() {
             return;
         }
     }
     let text = format!("{},{},{},{}", widths[0], widths[1], widths[2], widths[3]);
-    if let Err(error) = fs::write(path, text) {
-        flog!("保存列宽失败: {error:#}");
-    }
+    let _ = fs::write(path, text);
 }
 
 fn rgb(r: u8, g: u8, b: u8) -> u32 {
@@ -2016,15 +2003,12 @@ fn save_history(history: &[String]) {
         return;
     };
     if let Some(parent) = path.parent() {
-        if let Err(e) = fs::create_dir_all(parent) {
-            flog!("创建历史目录失败: {e:#}");
+        if fs::create_dir_all(parent).is_err() {
             return;
         }
     }
     let text = history.join("\n");
-    if let Err(e) = fs::write(path, text) {
-        flog!("保存历史失败: {e:#}");
-    }
+    let _ = fs::write(path, text);
 }
 
 /// Records `text` as the most recent entry, deduplicating and capping at 10.
@@ -2369,13 +2353,6 @@ fn start_indexer(tx: Sender<IndexEvent>) {
                     Ok(scan) => {
                         let ms = started.elapsed().as_millis() as u64;
                         let index = Arc::new(VolumeIndex::build(d.letter, scan, ms));
-                        flog!(
-                            "volume {} indexed: {} files, {} dirs, {} ms",
-                            d.letter,
-                            index.file_count,
-                            index.dir_count,
-                            ms
-                        );
                         let _ = tx.send(IndexEvent::Done {
                             drive: d.letter,
                             index,
